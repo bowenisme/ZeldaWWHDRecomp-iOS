@@ -35,6 +35,8 @@
 #import <MetalFX/MetalFX.h>
 #include "gx2/gx2.h"
 #include "gfx/renderer.h"
+#include "gfx/post_color.h"  // (metal_present.inc: sharpening and colour saturation, #746)
+#include "hud_layout.h"       // (metal_present.inc: FXAA before the HUD, #587)
 #include "gfx/display_modes.h"
 #include "gfx/headless_compose.h"
 #include "overlay/overlay.h"
@@ -475,6 +477,11 @@ namespace mods {
 // shortcut: desktop mouse capture has no UIKit equivalent; add pointer controls when requested.
 bool mouse_captured() { return false; }
 void update_gyro_mouse() {}
+// (the Mac's mods/mouse.mm, not built on iOS: no pointer to capture, so mouse bindings never apply)
+void update_mouse() {}
+void mouse_suspend() {}
+bool mouse_bindings_on() { return false; }
+void note_controller_input(bool) {}
 void mouse_release() { input::release_mouse_bindings(); }
 bool host_key_down(uint16_t) { return false; }
 void mouse_init(void*) {}

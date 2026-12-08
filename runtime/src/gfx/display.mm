@@ -49,11 +49,14 @@
 #include "../mods/fast_forward.h"
 #include "display.h"
 #include "display_modes.h"
+#include "auto_pip_options.h"
 #include "headless_compose.h"
 #include "gx2/gx2.h"
 #include "input.h"
 #include "metal.h"
 #include "renderer.h"
+#include "post_color.h"
+#include "../hud_layout.h"
 #include "runtime.h"
 #include "../interp.h"
 #include "../savestate.h"
@@ -94,7 +97,8 @@ static void set_dock_icon() {
     NSApp.applicationIconImage = image;
 }
 
-namespace mods { bool mouse_captured(); bool mouse_camera(); }
+#include "../menu_pointer.h"
+namespace mods { bool mouse_captured(); bool mouse_camera(); menu_pointer::Cursor mouse_menu_cursor(); }
 
 namespace gfx {
 // the picture's size at the full internal resolution (dynamic resolution renders it smaller; the layout stays)
@@ -283,7 +287,7 @@ static void load_options() {
     // mouse camera's event monitor, mods/mouse.mm, sees the click first and normally keeps it from here)
     const bool bound = tv_pointer::left_button_bound();
     const bool picture = tv_pointer::picture_takes_click(bound, mods::mouse_camera());
-    if (!tv_pointer::gamepad_takes_click(bound, mods::mouse_captured())) {
+    if (!tv_pointer::gamepad_takes_click(bound, tv_pointer::left_binding_owns_click(mods::mouse_captured(), mods::mouse_camera(), gfx::gamepad_ui_menu()))) {
         [super mouseDown:e];
         return;
     }
@@ -368,10 +372,25 @@ static bool screen_visible(NSWindow* win) { return (win.occlusionState & NSWindo
 // The TV window's screen refresh rate for frame interpolation (interp::output_fps caps 120/240 fps to
 // it): NSScreen.maximumFramesPerSecond, 120 on ProMotion displays (whose CAMetalLayers present at up
 // to 120 Hz), 60 on most external ones. Main thread; again whenever the window changes screens.
+// Variable refresh (90 fps, interp::display_vrr) is not taken from the screen's refresh-interval range: on a ProMotion
+// MacBook Pro (M3 Max, macOS 26; 8.33-41.67 ms) every TV frame was shown on the 120 Hz grid (MTLDrawable presentedTime
+// always a multiple of 8.33 ms, windowed and in full screen, with plain, afterMinimumDuration and atTime presents), so
+// 90 fps there would be 1, 1 and 2 refreshes. The range is logged; a player with an external display that does
+// refresh when a frame comes says so in the settings (interp::set_vrr_chosen), as on Windows and Linux.
 static void report_refresh_rate(NSWindow* win) {
     NSScreen* sc = win.screen ?: NSScreen.mainScreen;
     int hz = 0;
-    if (@available(macOS 12.0, *)) hz = sc ? (int)sc.maximumFramesPerSecond : 0;
+    if (@available(macOS 12.0, *)) {
+        hz = sc ? (int)sc.maximumFramesPerSecond : 0;
+        const double lo = sc ? sc.minimumRefreshInterval : 0, hi = sc ? sc.maximumRefreshInterval : 0;
+        static double loggedLo = -1, loggedHi = -1;
+        if (sc && (lo != loggedLo || hi != loggedHi)) {
+            loggedLo = lo, loggedHi = hi;
+            LOG("[display] TV screen %s: up to %d Hz, refresh interval %.2f-%.2f ms (%s)", sc.localizedName.UTF8String, hz,
+                lo * 1e3, hi * 1e3, lo > 0 && hi > lo * 1.2 ? "adaptive (ProMotion / Adaptive-Sync), frames still on its refresh grid"
+                                                          : "fixed refresh");
+        }
+    }
     interp::set_display_hz(hz);
 }
 
@@ -593,7 +612,8 @@ static void create_windows() {
         dispatch_async(dispatch_get_main_queue(), ^{ if (!is_fullscreen(g_drc_window)) [g_drc_window toggleFullScreen:nil]; });
 
     // hide the pointer after 2 s without movement while the game window is active, in a window too
-    // (issue #109); not while the settings overlay is open or the mouse camera holds it
+    // (issue #109); not while the settings overlay is open or the mouse camera holds it, nor while a game menu
+    // keeps it shown for the mouse (issue #733, mods/mouse.mm)
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer*) {
         static NSPoint last = {-1, -1};
         static double moved = 0;
@@ -601,7 +621,7 @@ static void create_windows() {
         NSPoint p = [NSEvent mouseLocation];
         if (!NSEqualPoints(p, last)) { last = p; moved = display_now(); hidden = false; }
         if (!hidden && NSApp.active && g_tv_window.keyWindow && !mods::mouse_captured() && !overlay::is_open() && !overlay::pointer_layer_active() &&
-            display_now() - moved > 2.0) {
+            mods::mouse_menu_cursor() != menu_pointer::Cursor::kShow && display_now() - moved > 2.0) {
             [NSCursor setHiddenUntilMouseMoves:YES];
             hidden = true;
         }
@@ -679,7 +699,6 @@ void display_detach() {
         g_layers[i] = nil;
     }
 }
-CAMetalLayer* display_layer(int i) { return g_layers[i]; }
 
 // the main thread's event loop, for either renderer
 void run_appkit_loop() {
@@ -692,6 +711,7 @@ void run_appkit_loop() {
         // leave without running static destructors: the GX2 render thread and the game threads may
         // still be using them (exit() here crashed in the renderer's caches, Metal and Vulkan alike)
         fflush(stdout);
+        log_flush();
         fflush(stderr);
         std::_Exit(0);
     }];
@@ -786,6 +806,7 @@ bool drc_overlay_hit(void* window, double wx, double wy) {
 - (void)setFilter:(NSMenuItem*)item { gfx::g_filter = (int)item.tag; gfx::save_options(); }
 - (void)setMode:(NSMenuItem*)item { gfx::set_drc_mode((int)item.tag); }
 - (void)toggleDrc:(NSMenuItem*)item { gfx::toggle_drc_screen(); }
+- (void)toggleSongList:(NSMenuItem*)item { gfx::auto_pip_options::set_option(!gfx::g_auto_song_list); }
 - (void)setAnchor:(NSMenuItem*)item { gfx::g_pip_anchor = (int)item.tag; gfx::save_options(); }
 - (void)setSize:(NSMenuItem*)item { gfx::g_pip_size = gfx::pip_clamp_size(item.tag / 100.0f); gfx::save_options(); }
 - (void)setOpacity:(NSMenuItem*)item { gfx::g_pip_opacity = gfx::pip_clamp_opacity(item.tag / 100.0f); gfx::save_options(); }
@@ -826,6 +847,10 @@ bool drc_overlay_hit(void* window, double wx, double wy) {
         item.title = gfx::g_mode == gfx::kDrcAuto ? @"Pin GamePad Picture-in-Picture" : @"Show GamePad Screen";
         on(gfx::drc_window_shown());
         return gfx::g_mode != gfx::kDrcOff && gfx::drc_window_available();
+    }
+    if (a == @selector(toggleSongList:)) {  // #694: Automatic only
+        on(gfx::g_auto_song_list);
+        return gfx::g_mode == gfx::kDrcAuto;
     }
     if (a == @selector(setAnchor:)) on(gfx::g_pip_anchor == item.tag);
     if (a == @selector(setSize:)) on(fabsf(gfx::g_pip_size * 100 - item.tag) < 0.5f);
@@ -878,6 +903,8 @@ void install_display_menu(NSMenu* bar) {
     add(m, @"    Picture-in-picture in the TV window", @selector(setMode:), kDrcPip).toolTip = @"Click the overlay to touch";
     add(m, @"    Automatic picture-in-picture", @selector(setMode:), kDrcAuto).toolTip =
         @"Shows GamePad menus and the Wind Waker song list while open; follows Off-TV Play. Cmd+G pins the overlay";
+    add(m, @"        Song list while conducting", @selector(toggleSongList:)).toolTip =
+        @"Automatic: the Wind Waker song list in picture-in-picture while Link conducts. Off: only menus open it; Cmd+G shows or hides it while you conduct";
     add(m, @"    Off", @selector(setMode:), kDrcOff).toolTip = @"Not shown; the game keeps drawing it";
     add(m, @"    GamePad only", @selector(setMode:), kDrcGamePad).toolTip =
         @"Only the GamePad picture in the TV window (click it to touch); in the game, Minus switches to Off-TV Play";
