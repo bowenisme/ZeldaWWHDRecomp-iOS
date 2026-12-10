@@ -185,6 +185,10 @@ unsigned long long wwhd_mic_pitch(f32* out);
  * read returns bytes read (zero at EOF), write replaces the file; -1 indicates failure. */
 s32 wwhd_file_read(const char* filename, void* buffer, u32 size);
 s32 wwhd_file_write(const char* filename, const void* buffer, u32 size);
+/* Read-only files of this mod's own installed package: "assets/<flat name>" (no folders, "..", absolute paths or
+ * symlinks), of the readable asset types (.rmc), read from `offset` in parts of at most 1 MiB per call, as the game
+ * streams its music from disc. Returns bytes read, 0 at the end (or an offset past it), -1 on failure. */
+s32 wwhd_asset_read(const char* path, u32 offset, void* buffer, u32 size);
 /* Seconds in the current logic step (including true-60 scaling), and full-step count. */
 double wwhd_logic_dt(void);
 unsigned long long wwhd_logic_step(void);
@@ -681,6 +685,12 @@ s32 wwhd_item_count(const char* item_id);
 /* An item with "use": {"action": "event"}: how often the player used it (X, Y or R, or the bag) since
  * the last call (the count is read and cleared; at most 255). */
 s32 wwhd_item_used(const char* item_id);
+/* Item modes v1: an item of the manifest with "mode_of": {"item": "boomerang"} is a mode of the game's Boomerang, as
+ * the Hero's Bow has its arrow types. Owning it (wwhd_item_give, a chest, a quest) unlocks the mode; it is never in
+ * the bag. While Link aims the Boomerang, ZR ("Switch") switches its own mode and the unlocked ones in turn, and the
+ * item's icon shows the mode's. Returns 1 while that mode is on, 0 while it is not (or is locked), negative for an
+ * id that is no mode of this mod. The mod does what the mode does. */
+s32 wwhd_item_mode_is(const char* item_id);
 
 /* A pane of the game's own layout art (see WWHD_HUD_GAME): centre and size in the layout's root
  * coordinates (+y up; parents' translation and scale applied, rotation not), its own Z rotation in

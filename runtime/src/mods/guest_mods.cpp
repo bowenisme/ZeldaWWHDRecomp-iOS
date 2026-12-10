@@ -46,6 +46,7 @@
 #include "guest_build.h"
 #include "packages.h"
 #include "guest_heap.h"
+#include "guest_assets.h"
 #include "guest_files.h"
 #include "guest_settings.h"
 #include "guest_hud.h"
@@ -67,6 +68,9 @@
 #include "mod_archive.h"
 #include "story_mail.h"
 #include "item_icons.h"
+#include "item_modes.h"
+#include "item_ring_icons.h"
+#include "game_layouts.h"
 #include "story_lyt_screen.h"
 #include "story_notebook_layout.h"
 #include "story_mail_book.h"
@@ -203,6 +207,7 @@ struct Loaded {
     uint32_t input_filter=0, touch_callback=0, scratch=0;  // live features (guest_live.h): callbacks, a 32-byte exchange area
     std::unique_ptr<Heap> heap;
     std::unique_ptr<Files> files;
+    std::unique_ptr<Assets> assets;  // its package's assets/, read-only (open files close with it)
 };
 std::vector<Loaded> g_loaded;
 std::atomic<uint64_t> g_logic_step{0};
@@ -897,8 +902,10 @@ void svc_config_string(Cpu* c) {
 }
 void svc_malloc(Cpu* c) {c->r[3]=owner(c).heap->allocate(c->r[3]);}
 void svc_free(Cpu* c) {if(!owner(c).heap->release(c->r[3]))LOG("[guestmod:%s] invalid heap free",owner(c).id.c_str());}
-void svc_file_read(Cpu* c) {if((!c->r[4]&&c->r[5])||uint64_t(c->r[4])+c->r[5]>0x100000000ull){c->r[3]=UINT32_MAX;return;}c->r[3]=uint32_t(owner(c).files->read(cstr(c->r[3]),mem::ptr(c->r[4]),c->r[5]));}
-void svc_file_write(Cpu* c) {if((!c->r[4]&&c->r[5])||uint64_t(c->r[4])+c->r[5]>0x100000000ull){c->r[3]=UINT32_MAX;return;}c->r[3]=uint32_t(owner(c).files->write(cstr(c->r[3]),mem::ptr(c->r[4]),c->r[5]));}
+void svc_file_read(Cpu* c) {if(!guest_buffer_ok(c->r[4],c->r[5])){c->r[3]=UINT32_MAX;return;}c->r[3]=uint32_t(owner(c).files->read(cstr(c->r[3]),mem::ptr(c->r[4]),c->r[5]));}
+void svc_file_write(Cpu* c) {if(!guest_buffer_ok(c->r[4],c->r[5])){c->r[3]=UINT32_MAX;return;}c->r[3]=uint32_t(owner(c).files->write(cstr(c->r[3]),mem::ptr(c->r[4]),c->r[5]));}
+// wwhd_asset_read(path, offset, buffer, size): the calling mod's own package, assets/<flat name> (guest_assets.h)
+void svc_asset_read(Cpu* c) {if(!guest_buffer_ok(c->r[5],c->r[6])){c->r[3]=UINT32_MAX;return;}auto& mod=owner(c);c->r[3]=mod.assets?uint32_t(mod.assets->read(cstr(c->r[3]),c->r[4],mem::ptr(c->r[5]),c->r[6])):UINT32_MAX;}
 void svc_input(Cpu* c) {
     if(!c->r[3])return;
     const auto p=input::read();uint32_t a=c->r[3];
@@ -1354,6 +1361,10 @@ void svc_item_count(Cpu* c) {
     auto& mod=owner(c);std::string id;
     c->r[3]=uint32_t(mod_string(mod,c->r[3],story_mail::kMaxIdBytes,id)?story_items::count(mod.id,id):story_items::kResultInvalid);
 }
+void svc_item_mode_is(Cpu* c) {
+    auto& mod=owner(c);std::string id;
+    c->r[3]=uint32_t(mod_string(mod,c->r[3],story_mail::kMaxIdBytes,id)?item_modes::mode_is(mod.id,id):story_items::kResultInvalid);
+}
 void svc_item_used(Cpu* c) {
     auto& mod=owner(c);std::string id;
     c->r[3]=uint32_t(mod_string(mod,c->r[3],story_mail::kMaxIdBytes,id)?story_items::used(mod.id,id):story_items::kResultInvalid);
@@ -1416,7 +1427,7 @@ const std::unordered_map<std::string, PpcFunc> kServices = {
     {"wwhd_config_bool",svc_config_bool},{"wwhd_config_changed",svc_config_changed},
     {"wwhd_ship_normal_sail_wind",svc_ship_normal_sail_wind},{"wwhd_ship_sail_target",svc_ship_sail_target},{"wwhd_item_action_dispatch",svc_item_action_dispatch},{"wwhd_item_ready_trigger",svc_item_ready_trigger},{"wwhd_input_filter_register",svc_input_filter_register},{"wwhd_touch_register",svc_touch_register},{"wwhd_touch_claim",svc_touch_claim},{"wwhd_screen_point",svc_project},{"wwhd_mic_open",svc_mic_open},{"wwhd_mic_close",svc_mic_close},{"wwhd_mic_state",svc_mic_state},{"wwhd_mic_pitch",svc_mic_pitch},{"wwhd_config_float",svc_config_float},{"wwhd_config_string",svc_config_string},
     {"wwhd_malloc",svc_malloc},{"wwhd_free",svc_free},{"wwhd_input_read",svc_input},
-    {"wwhd_file_read",svc_file_read},{"wwhd_file_write",svc_file_write},
+    {"wwhd_file_read",svc_file_read},{"wwhd_file_write",svc_file_write},{"wwhd_asset_read",svc_asset_read},
     {"wwhd_hud_boat_compasses",svc_boat_compasses},{"wwhd_hud_boat_compasses_rect",svc_boat_compasses_rect},
     {"wwhd_map_chart_selected",svc_map_chart_selected},{"wwhd_map_chart_select",svc_map_chart_select},{"wwhd_map_chart_cancel",svc_map_chart_cancel},
     {"wwhd_hud_register",svc_hud_register},{"wwhd_hud_texture",svc_hud_texture},
@@ -1432,6 +1443,7 @@ const std::unordered_map<std::string, PpcFunc> kServices = {
     {"wwhd_quest_carry",svc_quest_carry},{"wwhd_quest_talk",svc_quest_talk},
     {"wwhd_quest_set_flag",svc_quest_set_flag},{"wwhd_quest_flag",svc_quest_flag},
     {"wwhd_item_give",svc_item_give},{"wwhd_item_take",svc_item_take},{"wwhd_item_count",svc_item_count},{"wwhd_item_used",svc_item_used},
+    {"wwhd_item_mode_is",svc_item_mode_is},
     {"memcpy", svc_memcpy},      {"memmove", svc_memcpy},       {"memset", svc_memset},
 };
 // the first host service a module being loaded asked for and this port doesn't have (its load error names it)
@@ -1579,6 +1591,7 @@ bool load_one(const std::string& path, std::string& err,const mods::packages::Gu
     loaded.elf_fingerprint=pkg.fingerprint;loaded.path=path;loaded.package_path=pkg.path;loaded.data_path=pkg.data_path;loaded.id=pkg.id;loaded.name=pkg.name;loaded.version=pkg.version;loaded.m=m;loaded.region_size=reserved;loaded.options=pkg.options;loaded.mic_options=pkg.mic_options;
     {std::lock_guard lock(g_options_mutex);for(const auto& [key,value]:pkg.options.object)g_revisions.declare(pkg.id,key);}
     loaded.files=std::make_unique<Files>(pkg.data_path);
+    loaded.assets=std::make_unique<Assets>(pkg.path);
     uint32_t heap_base=(m->mem_base+m->mem_size+15)&~15u;
     loaded.heap=std::make_unique<Heap>(mem::ptr(heap_base),heap_base,pkg.heap_size);
     memset(mem::ptr(m->mem_base), 0, reserved);
@@ -1849,7 +1862,14 @@ void init() {
     if(g_story_package) {
         std::vector<item_icons::Item> icons;
         if(!g_notebook_icon.empty())icons.push_back({0,g_notebook_icon});
-        for(const auto& item:story_items::installed())icons.push_back({item.key,item.icon_path});
+        // an item mode's icon (item_modes.h): the game item's own icon from the player's pack, tinted, the mod's picture over it
+        item_icons::set_decoder([](const item_icons::Bytes& flim,uint32_t& w,uint32_t& h){
+            const game_layouts::Image img=game_layouts::decode_bflim(flim);w=img.width,h=img.height;return img.rgba;});
+        for(const auto& item:story_items::installed()) {
+            item_icons::Item icon{item.key,item.icon_path};
+            if(item.mode_of){icon.over=item_ring_icons::frame_of(item.mode_of);icon.tint=item.mode_tint;}
+            icons.push_back(icon);
+        }
         if(const char* extra=std::getenv("WWHD_TEST_ITEM_ICONS")) {
             std::string list=extra;uint16_t key=0xF000;
             for(size_t a=0;a<list.size();){size_t b=list.find(',',a);if(b==std::string::npos)b=list.size();
@@ -2082,7 +2102,7 @@ void init() {
             exception_report::raise("Curated particle scratch unavailable");
     }
     // its scratch: a code mod's wwhd_search_find, or a mod lamp that catches from data ("searchlight"; the editor may add one)
-    if(g_search_import||(world_actors&&(story_actors::searchlights_declared()||editor::launch_mode())))search_find::configure(mem::runtime_alloc(0x40,16));
+    if(g_search_import||(world_actors&&(story_actors::searchlights_declared()||editor::launch_mode())))search_find::configure(mem::runtime_alloc(search_find::kScratchBytes,16));
     story_scenes::set_game_calls([](Cpu* c,uint32_t fn,std::initializer_list<uint32_t> args){return guest_call(c,fn,args);});
     if(g_world_scenes)story_scenes::set_scratch_memory(mem::runtime_alloc(story_scenes::kScratchBytes,16));
     // Mod demos (story_demo.h): their guest record and data, only when a declared scene has a demo step.
@@ -2135,6 +2155,9 @@ void init() {
     // Mod items (story_items.h): the game's item tables answer for the port's item numbers, only when a
     // loaded mod declares items.
     story_items::set_game_calls(call_original,[](Cpu* c,uint32_t fn,std::initializer_list<uint32_t> args){return guest_call(c,fn,args);});
+    item_modes::set_game_calls([](Cpu* c,uint32_t fn,std::initializer_list<uint32_t> args){return guest_call(c,fn,args);});
+    story_notebook::set_mode_frame(item_modes::frame_for);
+    item_ring_icons::set_frame_override(item_modes::frame_for);
     if(editor::launch_mode())item_icons::set_game_calls([](Cpu* c,uint32_t fn,std::initializer_list<uint32_t> args){return guest_call(c,fn,args);},story_lyt_screen::safe_string("BtnItemIcon_00"));
     story_items::set_presenter(story_notebook::show_info,story_notebook::show_get);
     if(story_items::imported())story_mail::set_item_get_next(story_items::hooks::exec_item_get);
